@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           # Apple Silicon（M1/M2/M3/M4）
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
           # Intel 芯片的 Mac
           - runner: macos-15-intel
