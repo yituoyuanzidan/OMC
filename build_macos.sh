@@ -18,7 +18,7 @@ case "$MACHINE" in
 esac
 if [ "${OMC_TARGET_ARCH:-}" != "" ]; then ARCH="$OMC_TARGET_ARCH"; fi
 
-echo "[1/5] 安装依赖（OMC $VERSION / macOS $ARCH）..."
+echo "[1/5] 安装依赖（OMC ${VERSION} / macOS ${ARCH}）..."
 python3 -m pip install --upgrade pip >/dev/null
 if ! python3 -m pip install -r requirements.txt; then
   echo "警告：部分依赖安装失败，改为逐个安装（缺失的可选依赖不影响打包）"
