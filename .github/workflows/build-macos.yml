@@ -15,10 +15,10 @@ jobs:
       matrix:
         include:
           # Apple Silicon（M1/M2/M3/M4）
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
           # Intel 芯片的 Mac
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             arch: x64
     runs-on: ${{ matrix.runner }}
     steps:
