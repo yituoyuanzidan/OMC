@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+_libs/
+_win7/
+_tools/fulcrum/
+*.apk
+*.log
+*.bak

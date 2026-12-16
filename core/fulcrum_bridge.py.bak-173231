@@ -1,0 +1,504 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+BASE = "http://127.0.0.1:13523"
+
+
+PORT_CANDIDATES = (13523, 13521)
+TIMEOUT = 3.0
+LOCAL_SERVER = "127.0.0.1:25565"
+
+
+EP_STATUS = ("/api/status", "/api/state", "/status")
+EP_LOGIN = ("/api/account/login", "/api/accounts/login", "/api/login")
+EP_ACCOUNTS = ("/api/accounts", "/api/account/list")
+EP_SERVERS = ("/api/servers", "/api/network")
+EP_PROXY_START = ("/api/proxy/start", "/api/start", "/api/proxy/on")
+EP_PROXY_STOP = ("/api/proxy/stop", "/api/stop")
+
+
+def _req(path: str, payload=None, method=None, timeout=TIMEOUT):
+    url = BASE + path
+    data = None
+    headers = {"Content-Type": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data,
+                                 headers=headers,
+                                 method=method or ("POST" if data else "GET"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as r:
+        raw = r.read()
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return {"raw": raw.decode("utf-8", "replace")[:400]}
+
+
+def _try(paths, payload=None, method=None):
+
+    last = None
+    for p in paths:
+        try:
+            return p, _req(p, payload, method)
+        except urllib.error.HTTPError as e:
+            last = "%s HTTP %s" % (p, e.code)
+        except Exception as e:
+            last = "%s %s" % (p, e)
+    return "", {"error": last or "全部候选接口都不通"}
+
+
+_RUN_CACHE = {"t": 0.0, "v": False}
+
+
+def running(timeout: float = 1.5, force: bool = False) -> bool:
+
+    now = time.time()
+    ttl = 1.0 if _RUN_CACHE["v"] else 5.0
+    if not force and (now - _RUN_CACHE["t"]) < ttl:
+        return _RUN_CACHE["v"]
+    v = _running_uncached(timeout)
+    _RUN_CACHE["t"], _RUN_CACHE["v"] = now, v
+    return v
+
+
+def _alive_port(timeout: float = 0.35) -> int:
+
+    import socket
+    for port in PORT_CANDIDATES:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+                return port
+        except Exception:
+            continue
+    return 0
+
+
+def _port_alive(port: int = 13523, timeout: float = 0.35) -> bool:
+
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _running_uncached(timeout: float = 1.5) -> bool:
+    global BASE
+    port = _alive_port()
+    if not port:
+        return False
+    BASE = "http://127.0.0.1:%d" % port
+    try:
+        _req("/", timeout=0.8)
+        return True
+    except Exception:
+        pass
+    for p in EP_STATUS:
+        try:
+            _req(p, timeout=0.8)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def exe_path() -> str:
+
+    env = os.environ.get("OMC_FULCRUM")
+    if env and os.path.isfile(env):
+        return env
+    try:
+        from .config import Config
+        cfg = str(Config().get("fulcrum_path") or "").strip()
+        if cfg and os.path.isfile(cfg):
+            if cfg.lower().endswith(".bat"):
+                sib = os.path.join(os.path.dirname(cfg), "fulcrum",
+                                   "Fulcrum.Desktop.exe")
+                if os.path.isfile(sib):
+                    return sib
+            return cfg
+    except Exception:
+        pass
+    cands = [
+        os.path.expandvars(r"%USERPROFILE%\Desktop\Fulcrum.win.x64\fulcrum\Fulcrum.Desktop.exe"),
+        os.path.expandvars(r"%USERPROFILE%\Desktop\Fulcrum.win.x64\Fulcrum.Desktop.exe"),
+        os.path.expandvars(r"%USERPROFILE%\Desktop\fulcrum.bat"),
+    ]
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+
+
+    roots = [os.path.expandvars(r"%USERPROFILE%\Desktop"),
+             os.path.expandvars(r"%USERPROFILE%\Downloads")]
+    want = ("fulcrum.desktop.exe",)
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        try:
+            for dirpath, dirnames, filenames in os.walk(root):
+
+                if dirpath[len(root):].count(os.sep) > 4:
+                    dirnames[:] = []
+                    continue
+                for fn in filenames:
+                    if fn.lower() in want:
+                        found = os.path.join(dirpath, fn)
+                        try:
+                            from .config import Config
+                            cfg = Config()
+                            cfg.set("fulcrum_path", found)
+                            cfg.save()
+                        except Exception:
+                            pass
+                        return found
+        except Exception:
+            continue
+    return ""
+
+
+def start_fulcrum(wait: float = 20.0) -> dict:
+
+    if running():
+        return {"ok": True, "note": "已经在运行"}
+    exe = exe_path()
+    if not exe:
+        return {"ok": False, "note": "找不到 Fulcrum，请按说明放在桌面 Fulcrum.win.x64 下"}
+    try:
+
+        cwd = os.path.dirname(exe)
+        if exe.lower().endswith(".bat"):
+            subprocess.Popen(["cmd", "/c", "start", "", os.path.basename(exe)],
+                             cwd=cwd, close_fds=True)
+        else:
+            subprocess.Popen([os.path.basename(exe)], cwd=cwd, close_fds=True)
+    except Exception as e:
+        return {"ok": False, "note": "启动失败：%s" % e}
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if running(force=True):
+            return {"ok": True, "note": "已启动"}
+        time.sleep(0.25)
+    return {"ok": False, "note": "等了 %d 秒还没起来（首次要更新资源，可能需要更久）" % wait}
+
+
+def login(kind: str, account: str, secret: str = "") -> dict:
+
+
+
+
+
+    if not running():
+        return {"ok": False, "note": "Fulcrum 没在运行"}
+    payload = {"type": kind, "account": account}
+    if kind == "email":
+        payload["password"] = secret
+        payload["authCode"] = secret
+    else:
+        payload["phone"] = account
+        if secret:
+            payload["code"] = secret
+    path, res = _try(EP_LOGIN, payload)
+    if not path:
+        return {"ok": False, "note": res.get("error", "登录接口没找到")}
+    if isinstance(res, dict) and (res.get("ok") or res.get("success") or res.get("uid")):
+        return {"ok": True, "uid": str(res.get("uid") or res.get("user") or ""),
+                "note": "登录成功"}
+    return {"ok": False, "note": str(res)[:200]}
+
+
+def start_proxy(server: str = "布吉岛", role: str = "") -> dict:
+
+    if not running():
+        return {"ok": False, "note": "Fulcrum 没在运行"}
+    payload = {"server": server}
+    if role:
+        payload["role"] = role
+    path, res = _try(EP_PROXY_START, payload)
+    if not path:
+        return {"ok": False, "note": res.get("error", "启动代理的接口没找到")}
+    ok = bool(isinstance(res, dict) and (res.get("ok") or res.get("success")
+                                         or res.get("running")))
+
+    for _ in range(20):
+        if port_open():
+            return {"ok": True, "note": "代理已启动"}
+        time.sleep(0.15)
+    return {"ok": ok, "note": "代理已启动（端口还没就绪）" if ok else str(res)[:200]}
+
+
+def stop_proxy() -> dict:
+    path, res = _try(EP_PROXY_STOP, {})
+    return {"ok": bool(path), "note": str(res)[:200]}
+
+
+def port_open(host: str = "127.0.0.1", port: int = 25565,
+              timeout: float = 0.6) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def status() -> dict:
+    return {
+        "running": running(),
+        "port_25565": port_open(),
+        "exe": exe_path(),
+        "local_server": LOCAL_SERVER,
+    }
+
+
+def ensure_ready(kind="email", account="", secret="", role="") -> dict:
+
+    log = []
+
+    if running():
+        log.append("已在运行")
+    else:
+        r = start_fulcrum()
+        log.append(r["note"])
+        if not r["ok"]:
+            return {"ok": False, "log": log}
+    if not r["ok"]:
+        return {"ok": False, "log": log}
+    if account:
+        r = login(kind, account, secret)
+        log.append(r["note"])
+        if not r["ok"]:
+            return {"ok": False, "log": log}
+    r = start_proxy(role=role)
+    log.append(r["note"])
+    return {"ok": r["ok"] and port_open(), "log": log,
+            "server": LOCAL_SERVER}
+
+
+
+EP_RANDOM = ("/api/account/random", "/api/accounts/random", "/api/random-login")
+
+
+def random_login() -> dict:
+
+
+
+
+
+    if not running():
+        return {"ok": False, "note": "Fulcrum 没在运行"}
+    path, res = _try(EP_RANDOM, {})
+    if not path:
+        return {"ok": False, "note": res.get("error", "随机登录接口没找到（换版本后路径可能变了）")}
+    ok = bool(isinstance(res, dict) and (res.get("ok") or res.get("success")
+                                         or res.get("uid") or res.get("account")))
+    if ok:
+        return {"ok": True, "account": str(res.get("account") or res.get("uid") or ""),
+                "note": "随机账号已登录"}
+    need = "captcha" in json.dumps(res, ensure_ascii=False).lower()
+    return {"ok": False,
+            "note": "需要在 Fulcrum 控制台手动拖滑块验证码" if need else str(res)[:200]}
+
+
+
+def account_store() -> str:
+
+    exe = exe_path()
+    if not exe:
+        return ""
+    return os.path.join(os.path.dirname(exe), "resources", "account.json")
+
+
+def inject_account(email: str, password: str, name: str = "") -> dict:
+
+
+
+
+
+
+
+    import json, uuid, shutil
+    path = account_store()
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "note": "找不到 Fulcrum 的 account.json"}
+    if not email or "@" not in email:
+        return {"ok": False, "note": "邮箱格式不对"}
+    try:
+        raw = open(path, encoding="utf-8-sig").read()
+        data = json.loads(raw) if raw.strip() else {}
+    except Exception as e:
+        return {"ok": False, "note": "account.json 读不出来：%s" % e}
+    if not isinstance(data, dict):
+        data = {}
+    accounts = data.get("accounts")
+    if not isinstance(accounts, list):
+        accounts = []
+    data["accounts"] = accounts
+    data.setdefault("sAuths", [])
+
+    for a in accounts:
+        if str(a.get("account") or "").lower() == email.lower():
+            a["password"] = password
+            _write_store(path, data)
+            return {"ok": True, "note": "账号已存在，已更新密码", "existed": True}
+
+    accounts.append({
+        "account": email,
+        "password": password,
+        "sAuth": None,
+        "name": name or email.split("@")[0],
+        "type": "email163",
+        "hideUserId": False,
+        "hideAccount": False,
+        "id": str(uuid.uuid4()),
+        "userId": None,
+        "token": None,
+    })
+    _write_store(path, data)
+    return {"ok": True, "note": "已写入 Fulcrum 账号列表", "existed": False}
+
+
+def _write_store(path, data):
+    import json, shutil
+    try:
+        shutil.copy2(path, path + ".bak")
+    except Exception:
+        pass
+    with open(path, "w", encoding="utf-8-sig") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    print(json.dumps(status(), ensure_ascii=False, indent=2))
+
+
+
+
+
+
+
+
+
+def _bl():
+    from core import bugland
+    return bugland
+
+
+def login(kind: str, account: str, secret: str = "") -> dict:
+
+
+
+
+    bl = _bl()
+    if not bl.alive():
+        return {"ok": False, "note": "Fulcrum 没在跑"}
+    if kind == "email" and account:
+        r = inject_account(account, secret)
+        if not r.get("ok"):
+            return {"ok": False, "note": r.get("note", "")}
+    acc = bl._pick(bl.accounts(), account, ("name", "account", "id"))
+    if not acc:
+        return {"ok": False, "note": "Fulcrum 账号列表里没有 %r" % account}
+    r = bl.mcp("auto_login", {"accountId": acc["id"]}, timeout=180)
+    logged = [a.get("id") for a in
+              (bl.mcp("list_logged_in_accounts").get("data") or [])]
+    if r.get("ok") and acc["id"] in logged:
+        return {"ok": True, "uid": acc["id"], "note": "登录成功"}
+    e = r.get("error") or {}
+    code, msg = str(e.get("code", "")), str(e.get("message", ""))
+    if "1351" in code or "安全验证" in msg:
+        msg += "（网易风控：需要在 Fulcrum 里人工过一次安全验证）"
+    return {"ok": False, "note": ("%s %s" % (code, msg)).strip()}
+
+
+def start_proxy(server: str = "布吉岛", role: str = "") -> dict:
+
+    bl = _bl()
+    if not bl.alive():
+        return {"ok": False, "note": "Fulcrum 没在跑"}
+    logged = bl.mcp("list_logged_in_accounts").get("data") or []
+    if not logged:
+        return {"ok": False, "note": "没有已登录账号（先 login）"}
+    acc = logged[0]
+    s = bl.mcp("search_servers", {"keyword": server}, timeout=60).get("data") or []
+    if not s:
+        return {"ok": False,
+                "note": "搜不到网络服 %r（未登录或关键词不对）" % server}
+    sv = bl._pick(s, server)
+    sid = sv.get("serverId") or sv.get("id")
+    roles = bl.mcp("list_roles", {"serverId": sid}, timeout=90).get("data") or []
+    if not roles:
+        return {"ok": False, "note": "该服下没有角色"}
+    ro = bl._pick(roles, role)
+    cid = ro.get("characterId") or ro.get("id")
+    r = bl.mcp("start_proxy", {"accountId": acc["id"], "serverId": sid,
+                               "characterId": cid}, timeout=300)
+    ok = bool(r.get("ok")) or port_open()
+    return {"ok": ok,
+            "note": ("代理已启动 %s（角色 %s）" % (LOCAL_SERVER, ro.get("name"))
+                     if ok else str(r.get("error"))[:200])}
+
+
+def ensure_ready(kind="email", account="", secret="", role="") -> dict:
+
+    log = []
+    if running():
+        log.append("Fulcrum 已在运行")
+    else:
+        r = start_fulcrum()
+        log.append(r["note"])
+        if not r["ok"]:
+            return {"ok": False, "log": log}
+    if account:
+        r = login(kind, account, secret)
+        log.append(r["note"])
+        if not r["ok"]:
+            return {"ok": False, "log": log}
+    r = start_proxy(role=role)
+    log.append(r["note"])
+    return {"ok": r["ok"] and port_open(), "log": log, "server": LOCAL_SERVER}
+
+
+def join(account="Tester", server="布吉岛", role="", dry_run=False, verbose=True):
+
+    return _bl().join(account, server, role, dry_run, verbose)
+
+
+def running(timeout: float = 2.0, force: bool = False) -> bool:
+
+
+
+
+
+
+    try:
+        return _bl().alive(timeout=timeout)
+    except Exception:
+        return False

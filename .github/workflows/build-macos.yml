@@ -1,0 +1,45 @@
+name: Build macOS App
+
+# 在 GitHub 网页上点 Actions -> Build macOS App -> Run workflow 就能云端打包
+# （不需要自己有 Mac）；推 v 开头的 tag 也会自动打包。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple Silicon（M1/M2/M3/M4）
+          - runner: macos-14
+            arch: arm64
+          # Intel 芯片的 Mac
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 打包 OMC.app
+        env:
+          OMC_TARGET_ARCH: ${{ matrix.arch }}
+        run: bash build_macos.sh
+
+      - name: 上传安装包（zip / dmg）
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMC-macOS-${{ matrix.arch }}
+          path: |
+            dist/OMC-macOS-*.zip
+            dist/OMC-macOS-*.dmg
+          if-no-files-found: error
